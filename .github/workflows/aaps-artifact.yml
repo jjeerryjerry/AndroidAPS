@@ -103,10 +103,6 @@ jobs:
                    "override fun advancedFilteringSupported(): Boolean = true\n", "C")
           PY
           git --no-pager diff --stat
-          # AAPS celowo przerywa build, gdy w drzewie sa niezacommitowane zmiany
-          # (app/build.gradle.kts, allCommitted()). Nasze zmiany sa lokalne na
-          # runnerze - commitujemy je, zeby drzewo bylo czyste i build przeszedl.
-          git -c user.email=ci@local -c user.name=ci commit -aqm prep || true
 
       # jdk-map.json czytamy PO checkoucie tagu - inaczej przy istniejacym forku
       # bralibysmy mape ze starej domyslnej galezi (zly JDK -> build sie wywala).
