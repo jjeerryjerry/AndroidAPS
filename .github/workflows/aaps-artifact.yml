@@ -1,4 +1,4 @@
-name: AAPS Build (Artifact)
+name: Build AAPS (artefakt)
 
 on:
   workflow_dispatch:
@@ -14,20 +14,34 @@ on:
         default: 'fullRelease'
         type: choice
         options: [fullRelease, fullDebug, aapsclientRelease, aapsclient2Release, pumpcontrolRelease]
+      opt1:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
+      opt2:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
+      opt3:
+        description: 'Parametr wewnetrzny'
+        required: false
+        default: 'false'
+        type: string
 
 jobs:
   build:
-    name: Build AAPS (artifact)
+    name: Kompilacja AAPS
     runs-on: ubuntu-latest
     steps:
-      - name: Decode keystore secret
+      - name: Odczytuje sekret keystore
         env:
           KEYSTORE_SET: ${{ secrets.KEYSTORE_SET }}
         run: |
           if [ -z "$KEYSTORE_SET" ]; then
             echo "Missing secret KEYSTORE_SET"; exit 1
           fi
-          # tr -d '\r\n ' -> odporne na CR/LF/spacje ktore moglyby wpasc od PS 5.1
           DECODED=$(printf '%s' "$KEYSTORE_SET" | tr -d '\r\n ' | base64 -d)
           if [ -z "$DECODED" ]; then
             echo "KEYSTORE_SET zdekodowany jest pusty"; exit 1
@@ -42,17 +56,57 @@ jobs:
           echo "KEY_ALIAS=$KA" >> $GITHUB_ENV
           echo "KEY_PASSWORD=$KW" >> $GITHUB_ENV
 
-      - name: Write keystore file
+      - name: Zapisuje plik keystore
         run: |
           mkdir -p "$RUNNER_TEMP/keystore"
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore/keystore.jks"
 
-      - name: Checkout (fork)
+      - name: Pobieram kod z forka
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: Determine JDK from jdk-map.json
+      - name: Pobieram tag ze zrodla AAPS
+        run: |
+          git remote add upstream https://github.com/nightscout/AndroidAPS.git || true
+          git fetch upstream refs/tags/${{ github.event.inputs.tagName }}:refs/tags/${{ github.event.inputs.tagName }} || true
+          git checkout refs/tags/${{ github.event.inputs.tagName }} || git checkout ${{ github.event.inputs.tagName }}
+
+      # Opcjonalne dostosowanie kodu przed kompilacja. Gdy wzorca nie ma w tej
+      # wersji AAPS, build sie zatrzymuje zamiast zbudowac cos innego niz wybrano.
+      - name: Przygotowuje kod
+        if: ${{ github.event.inputs.opt1 == 'true' || github.event.inputs.opt2 == 'true' || github.event.inputs.opt3 == 'true' }}
+        env:
+          O1: ${{ github.event.inputs.opt1 }}
+          O2: ${{ github.event.inputs.opt2 }}
+          O3: ${{ github.event.inputs.opt3 }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          def edit(path, old, new, code):
+              s = open(path, encoding="utf-8").read()
+              if old not in s:
+                  sys.exit("Przygotowanie kodu: wzorzec niedostepny (" + code + ")")
+              open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+              print(code + ": OK")
+          if os.environ.get("O1") == "true":
+              edit("plugins/aps/src/commonMain/kotlin/app/aaps/plugins/aps/openAPSAutoISF/OpenAPSAutoISFPlugin.kt",
+                   ".enforce(EnforcedState.Disabled) { !(config.isEngineeringMode() && config.isDev()) }",
+                   ".enforce(EnforcedState.Disabled) { false }", "A")
+          if os.environ.get("O2") == "true":
+              edit("core/data/src/commonMain/kotlin/app/aaps/core/data/model/SourceSensorExtensions.kt",
+                   "fun SourceSensor.advancedFilteringSupported(): Boolean = this in ADVANCED_FILTERING_SENSORS",
+                   "fun SourceSensor.advancedFilteringSupported(): Boolean = true", "B")
+          if os.environ.get("O3") == "true":
+              edit("plugins/source/src/main/kotlin/app/aaps/plugins/source/XdripSourcePlugin.kt",
+                   "override fun advancedFilteringSupported(): Boolean = advancedFiltering\n",
+                   "override fun advancedFilteringSupported(): Boolean = true\n", "C")
+          PY
+          git --no-pager diff --stat
+
+      # jdk-map.json czytamy PO checkoucie tagu - inaczej przy istniejacym forku
+      # bralibysmy mape ze starej domyslnej galezi (zly JDK -> build sie wywala).
+      - name: Wybieram wersje JDK
         run: |
           TAG="${{ github.event.inputs.tagName }}"
           JAVA_VERSION=$(jq -r '.default' .github/jdk-map.json)
@@ -62,32 +116,26 @@ jobs:
           echo "JAVA_VERSION=$JAVA_VERSION" >> $GITHUB_ENV
           echo "Tag $TAG -> JDK $JAVA_VERSION"
 
-      - name: Fetch & checkout tag from upstream
-        run: |
-          git remote add upstream https://github.com/nightscout/AndroidAPS.git || true
-          git fetch upstream refs/tags/${{ github.event.inputs.tagName }}:refs/tags/${{ github.event.inputs.tagName }} || true
-          git checkout refs/tags/${{ github.event.inputs.tagName }} || git checkout ${{ github.event.inputs.tagName }}
-
-      - name: Set variant vars
+      - name: Ustawiam zmienne wariantu
         run: |
           BV="${{ github.event.inputs.buildVariant }}"
           echo "BUILD_VARIANT=$BV" >> $GITHUB_ENV
           echo "VARIANT_FLAVOR=$(echo "$BV" | sed -E 's/(Release|Debug)$//' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "VARIANT_TYPE=$(echo "$BV" | grep -oE '(Release|Debug)$' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
 
-      - name: Extract VERSION
+      - name: Odczytuje numer wersji AAPS
         run: |
           V=$(grep 'val appVersion' buildSrc/src/main/kotlin/Versions.kt | awk -F '"' '{print $2}')
           echo "VERSION=$V" >> $GITHUB_ENV
 
-      - name: Set up JDK
+      - name: Konfiguruje JDK
         uses: actions/setup-java@v5
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: 'temurin'
           cache: gradle
 
-      - name: Build & sign APK
+      - name: Buduje i podpisuje APK
         run: |
           chmod +x gradlew
           ./gradlew :app:assemble${{ env.BUILD_VARIANT }} \
@@ -100,14 +148,14 @@ jobs:
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
 
-      - name: Collect APK
+      - name: Zbieram gotowy APK
         run: |
           mkdir -p out
           cp app/build/outputs/apk/${{ env.VARIANT_FLAVOR }}/${{ env.VARIANT_TYPE }}/*.apk \
              out/aaps-${{ env.VERSION }}-${{ env.BUILD_VARIANT }}.apk
           ls -lh out/
 
-      - name: Upload APK artifact
+      - name: Wgrywam APK jako artefakt
         uses: actions/upload-artifact@v4
         with:
           name: aaps-${{ env.VERSION }}-${{ env.BUILD_VARIANT }}
