@@ -30,6 +30,11 @@ on:
         default: 'false'
         type: string
 
+# Tylko jeden build naraz: nowy anuluje poprzedni, zeby nie mnozyc rownoleglych kompilacji.
+concurrency:
+  group: aaps-artifact-build
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Kompilacja AAPS
